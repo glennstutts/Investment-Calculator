@@ -100,17 +100,16 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { Chart, registerables } from 'chart.js'
 import { useFinanceStore } from '@/stores/finance'
-import { runProjection } from '../utils/forecastUtils.js'
 import ScenarioEditor from './ScenarioEditor.vue'
 
 Chart.register(...registerables)
 
 const finance = useFinanceStore()
 
-// ---------- Scenarios (local & editable) ----------
+// ---------- Scenarios ----------
 const scenarios = ref([
   {
     id: Date.now(),
@@ -122,15 +121,15 @@ const scenarios = ref([
       currentSavings: 50000,
       monthlyContribution: 1000,
       growthRate: 7,
-      inflationRate: 2,
-      drawdownAmount: 120000,     // if type === 'percentage', treat as percent
-      drawdownType: 'amount',     // 'amount' | 'percentage'
+      inflationRate: 2.5,
+      drawdownAmount: 120000,
+      drawdownType: 'amount', // 'amount' | 'percentage'
       includeSocialSecurity: false,
       socialSecurityIncome: 20000,
       showInflationAdjusted: false,
       effectiveTaxRate: 19,
     },
-    results: { median: [], best: [], worst: [], summary: {} },
+    results: { median: [], summary: {} },
   },
 ])
 
@@ -138,7 +137,7 @@ let retirementChart = null
 const selectedScenarioIndex = ref(0)
 const selectedScenario = computed(() => scenarios.value[selectedScenarioIndex.value])
 
-// ---------- UI helpers ----------
+// ---------- Helpers ----------
 function formatCurrency(val) {
   if (isNaN(val)) return '—'
   return new Intl.NumberFormat('en-US', {
@@ -159,6 +158,70 @@ function removeScenario(index) {
 }
 
 // ---------- Simulation ----------
+function runProjection(inputs) {
+  const {
+    currentAge, retirementAge, projectedDeathAge,
+    currentSavings, monthlyContribution, growthRate,
+    inflationRate, drawdownAmount, drawdownType,
+    includeSocialSecurity, socialSecurityIncome,
+    showInflationAdjusted
+  } = inputs
+
+  const results = []
+  let balance = currentSavings
+  const annualContribution = monthlyContribution * 12
+  let withdrawal = drawdownAmount
+  let totalContributions = 0
+  let balanceAtRetirement = 0
+
+  for (let age = currentAge; age <= projectedDeathAge; age++) {
+    // Contributions before retirement
+    if (age < retirementAge) {
+      balance += annualContribution
+      totalContributions += annualContribution
+    }
+
+    // Apply growth
+    balance *= 1 + (growthRate / 100)
+
+    // Withdrawals after retirement
+    if (age >= retirementAge) {
+      let withdrawThisYear = 0
+
+      if (drawdownType === 'amount') {
+        withdrawThisYear = withdrawal
+      } else if (drawdownType === 'percentage') {
+        withdrawThisYear = balance * (drawdownAmount / 100)
+      }
+
+      // Social Security offset
+      if (includeSocialSecurity) {
+        withdrawThisYear -= socialSecurityIncome
+        if (withdrawThisYear < 0) withdrawThisYear = 0
+      }
+
+      balance -= withdrawThisYear
+
+      // Adjust withdrawal for next year if inflation is enabled
+      if (showInflationAdjusted && age >= retirementAge) {
+        withdrawal *= 1 + (inflationRate / 100)
+      }
+    }
+
+    if (age === retirementAge) balanceAtRetirement = balance
+    results.push(balance < 0 ? 0 : balance)
+  }
+
+  return {
+    median: results,
+    summary: {
+      totalContributions,
+      balanceAtRetirement,
+      finalBalance: balance,
+    }
+  }
+}
+
 function runAllProjections() {
   scenarios.value.forEach((s) => {
     s.results = runProjection(s.inputs)
@@ -179,11 +242,9 @@ function renderChart() {
     data: s.results.median,
     borderColor: `hsl(${i * 60}, 70%, 60%)`,
     backgroundColor: 'transparent',
-    tension: 0.4,
-    pointRadius: 2,
-    pointHoverRadius: 6,
-    pointHoverBorderWidth: 2,
-    pointHoverBackgroundColor: `hsl(${i * 60}, 70%, 60%)`,
+    tension: 0.3,
+    pointRadius: 0,
+    pointHoverRadius: 5,
   }))
 
   retirementChart = new Chart(ctx, {
@@ -191,12 +252,15 @@ function renderChart() {
     data: { labels, datasets },
     options: {
       responsive: true,
+      animation: {
+        duration: 800,
+        easing: 'easeOutQuart'
+      },
       plugins: {
         legend: { display: true },
         tooltip: {
           mode: 'index',
           intersect: false,
-          position: 'nearest',
           callbacks: {
             label: (c) => `${c.dataset.label}: ${formatCurrency(c.parsed.y)}`,
           },
@@ -212,7 +276,6 @@ function renderChart() {
 onBeforeUnmount(() => retirementChart?.destroy())
 
 // ---------- Data Hub integration ----------
-// 1) Pull (seed local inputs without forcing two-way binding)
 function syncFromHub() {
   const prof = finance.profile ?? {}
   const asmp = finance.assumptions ?? {}
@@ -228,18 +291,13 @@ function syncFromHub() {
   base.monthlyContribution = Number(contribMonthly)
   base.growthRate = Number(asmp.growthRatePct ?? base.growthRate)
 
-  // inflation
-  const infl = asmp.inflationRatePct
-  if (infl != null) {
-    base.inflationRate = Number(infl)
+  if (asmp.inflationRatePct != null) {
+    base.inflationRate = Number(asmp.inflationRatePct)
     base.showInflationAdjusted = true
   }
 
-  // social security
   base.includeSocialSecurity = !!prof.includeSocialSecurity
-  // (keep base.socialSecurityIncome as-is unless you store it in Data Hub)
 
-  // withdrawals
   if (wdrw?.type === 'percent') {
     base.drawdownType = 'percentage'
     base.drawdownAmount = Number(wdrw.percentOfAssets ?? base.drawdownAmount)
@@ -251,9 +309,7 @@ function syncFromHub() {
   runAllProjections()
 }
 
-// 2) Push (publish snapshot for the dashboard to consume)
 function saveToHub() {
-  // Use first scenario as “current plan” for the Hub
   const s = scenarios.value[0]
   const summary = s.results?.summary ?? {}
   const curve = s.results?.median?.map((v, idx) => ({
@@ -266,30 +322,17 @@ function saveToHub() {
     balanceAtRetirement: summary.balanceAtRetirement ?? 0,
     endBalance: summary.finalBalance ?? 0,
     contributionsAllTime: summary.totalContributions ?? 0,
-    curveYearly: curve, // [{ t: age, value }]
+    curveYearly: curve,
   }
 
   if (typeof finance.setRetirementSnapshot === 'function') {
     finance.setRetirementSnapshot(payload)
   } else {
-    // lightweight fallback
-    finance.retirement = finance.retirement || {}
     finance.retirement = { ...finance.retirement, ...payload }
   }
 }
 
-// ---------- Auto-simulate as user edits (local-only) ----------
-let t = null
-watch(
-  scenarios,
-  () => {
-    clearTimeout(t)
-    t = setTimeout(runAllProjections, 150)
-  },
-  { deep: true }
-)
-
-// Seed from Data Hub and run once
+// ---------- Run once on mount ----------
 onMounted(() => { syncFromHub() })
 </script>
 

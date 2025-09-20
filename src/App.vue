@@ -1,78 +1,94 @@
 <template>
-  <div id="app" class="app-shell">
-    <!-- Left sidebar -->
-    <Sidebar />
+  <div class="app-layout" :class="{ 'sidebar-collapsed': !sidebarOpen }">
+    <!-- Sidebar -->
+    <Sidebar v-show="sidebarOpen" class="sidebar-fixed" />
 
-    <!-- Routed pages -->
-    <main class="main">
-      <div class="page-wrap">
+    <!-- Main -->
+    <div class="main-content">
+      <HeaderBar @toggle-sidebar="sidebarOpen = !sidebarOpen" />
+
+      <!-- Page content collapses sidebar when clicked -->
+      <main class="page-container" @click="collapseSidebar">
         <router-view />
-      </div>
-    </main>
-
-    <!-- Wizard mounted globally; opened via Sidebar button -->
-    <CreatePlanWizard
-      v-model="plan.ui.showWizard"
-      @submit="onWizardSubmit"
-    />
+      </main>
+    </div>
   </div>
 </template>
 
 <script setup>
+import { ref, onMounted, watch } from 'vue'
 import Sidebar from '@/components/Sidebar.vue'
-import CreatePlanWizard from '@/components/CreatePlanWizard.vue'
-import { usePlanStore } from '@/stores/plan'
-import { useRouter } from 'vue-router'
+import HeaderBar from '@/components/HeaderBar.vue'
 
-const plan = usePlanStore()
-const router = useRouter()
+const sidebarOpen = ref(true)
 
-function onWizardSubmit(payload) {
-  // Save everything coming from the wizard
-  if (typeof plan.setAll === 'function') {
-    plan.setAll(payload)
+// Load saved state
+onMounted(() => {
+  const saved = localStorage.getItem('sidebarOpen')
+  if (saved !== null) sidebarOpen.value = saved === 'true'
+})
+
+// Save state
+watch(sidebarOpen, (val) => {
+  localStorage.setItem('sidebarOpen', String(val))
+})
+
+// Collapse only if sidebar is open
+function collapseSidebar() {
+  if (sidebarOpen.value) {
+    sidebarOpen.value = false
   }
-
-  // Close modal
-  plan.ui.showWizard = false
-
-  // Navigate to Data tab so the user sees the result immediately
-  // Try by route name first; fall back to path.
-  router.push({ name: 'Data' }).catch(() => {
-    router.push('/data').catch(() => {})
-  })
 }
 </script>
 
 <style>
-/* Global app chrome */
 html, body, #app {
   height: 100%;
   margin: 0;
-  padding: 0;
-  background: #0b0b0b;  /* dark theme background */
-  color: #e5e5e5;
-  font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif;
+  background: var(--color-bg, #0f0f10);
+  color: var(--color-text, #eaeaea);
+  overflow: hidden; /* only page-container scrolls */
 }
 
-:root {
-  --sidebar-width: 240px;
-}
-
-.app-shell {
+.app-layout {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  width: 100%;
+  background: var(--color-bg, #0f0f10);
+  color: var(--color-text, #eaeaea);
 }
 
-.main {
-  flex: 1;
-  margin-left: var(--sidebar-width);
-  background: #0b0b0b;
-  min-height: 100vh;
+.sidebar-fixed {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--sidebar-width, 240px);
+  z-index: 20;
 }
 
-.page-wrap {
-  padding: 24px;
-  box-sizing: border-box;
+.main-content {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  margin-left: var(--sidebar-width, 240px);
+  background: var(--color-bg, #0f0f10);
+  color: var(--color-text, #eaeaea);
+}
+
+.app-layout.sidebar-collapsed .main-content {
+  margin-left: 0;
+}
+
+/* Scrollable page content */
+.page-container {
+  flex: 1 1 auto;
+  overflow: auto;
+  background: var(--color-bg, #0f0f10);
+  color: var(--color-text, #eaeaea);
+  padding: 16px;
+}
+.page-container > * {
+  background: inherit;
+  color: inherit;
 }
 </style>
